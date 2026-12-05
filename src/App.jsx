@@ -1947,18 +1947,25 @@ Cortesías: ${resumen.cortesiasTurno.length}`;
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.9)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 500, overflowY: "auto" }}>
           <div style={{ background: C.card, border: `1px solid ${C.blue}`, borderRadius: 16, padding: 24, maxWidth: 420, width: "90%", margin: "20px auto" }}>
             <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 4 }}>📦 Ajuste de inventario</div>
-            <div style={{ color: C.muted, fontSize: 12, marginBottom: 16 }}>Edita cuánto tienes físicamente de cada insumo ahora. El valor que ingreses reemplaza el stock actual (no se suma). Puedes usar coma o punto para decimales, ej: 0,5</div>
+            <div style={{ color: C.muted, fontSize: 12, marginBottom: 16 }}>Cada campo parte con el stock actual según el sistema. Cambia solo los que no coincidan con lo que tienes físicamente: el valor que ingreses reemplaza el stock (no se suma) y solo se guardan los campos que cambies (se resaltan en amarillo). Puedes usar coma o punto para decimales, ej: 0,5</div>
             {!persona && <div style={{ color: C.orange, fontSize: 12, marginBottom: 12, fontWeight: 700 }}>⚠️ Selecciona tu nombre arriba antes de guardar, para identificar quién hizo el ajuste.</div>}
             <div style={{ display: "flex", flexDirection: "column", gap: 10, maxHeight: "45vh", overflowY: "auto" }}>
               {[...new Set(Object.values(MAPA_INSUMOS))].filter((n) => n !== "Cebolla" && !SIN_STOCK_INSUMOS.includes(n)).sort().map((nombre) => {
                 const ins = insumosPrecio.find((i) => i.nombre === nombre);
                 const invActual = inventarioInicial.find((i) => i.insumo === nombre);
-                const valorInput = ajusteValues[nombre] !== undefined ? ajusteValues[nombre] : (invActual ? String(invActual.cantidad) : "");
+                const sis = sistemaPorInsumo[nombre];
+                // Stock actual según el sistema, en la unidad del insumo (kg/litro con 2 decimales, unidades enteras); sin negativos
+                const valorSistema = sis ? String(sis.esKgLitro ? Math.max(0, Math.round(sis.disponible / 10) / 100) : Math.max(0, Math.round(sis.disponible))) : null;
+                const editado = ajusteValues[nombre] !== undefined;
+                const valorInput = editado ? ajusteValues[nombre] : (valorSistema !== null ? valorSistema : (invActual ? String(invActual.cantidad) : ""));
                 return (
                   <div key={nombre} style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <div style={{ flex: 1 }}>
                       <div style={{ fontSize: 13 }}>{nombre}</div>
-                      {sistemaPorInsumo[nombre] && <div style={{ fontSize: 10, color: C.muted }}>Sistema: {sistemaPorInsumo[nombre].esKgLitro ? `${(sistemaPorInsumo[nombre].disponible / 1000).toFixed(2)} ${sistemaPorInsumo[nombre].unidad}` : `${Math.round(sistemaPorInsumo[nombre].disponible)} und`}</div>}
+                      <div style={{ fontSize: 10, color: C.muted }}>
+                        {invActual ? `Último conteo: ${invActual.cantidad} ${invActual.unidad || ins?.unidad || ""} · ${(invActual.fecha || "").split("-").reverse().join("-")}` : "Sin conteo anterior"}
+                        {sis && sis.disponible < 0 ? " · el sistema da stock negativo" : ""}
+                      </div>
                     </div>
                     <input type="text" inputMode="decimal" placeholder="0"
                       value={valorInput}
@@ -1966,7 +1973,7 @@ Cortesías: ${resumen.cortesiasTurno.length}`;
                         const raw = e.target.value.replace(/[^0-9.,]/g, "");
                         setAjusteValues({ ...ajusteValues, [nombre]: raw });
                       }}
-                      style={{ ...S.inp, width: 80, textAlign: "center" }} />
+                      style={{ ...S.inp, width: 80, textAlign: "center", ...(editado ? { borderColor: C.mustard, color: C.text } : { color: C.muted }) }} />
                     <div style={{ color: C.muted, fontSize: 11, minWidth: 30 }}>{ins?.unidad || "und"}</div>
                   </div>
                 );
