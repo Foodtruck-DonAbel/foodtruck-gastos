@@ -211,6 +211,61 @@ const resumenTarjeta = (ventasLista) => {
   });
   return { porTipo, feeReal, cubiertoReal, feeEstTipo, cubiertoTipo, propinaTotal, feePropinas, nConPropina };
 };
+// Proyección de cierre del mes en curso, con lo vendido hasta hoy y el comportamiento de los meses anteriores.
+// 1) Cuánto se vende normalmente cada día de la semana (promedio de los últimos 3 meses cerrados, contando también los días sin venta).
+// 2) Se suma lo ya vendido + lo esperado de hoy y de los días que faltan, ajustado por el ritmo real de este mes
+//    (el ajuste pesa más a medida que pasan los días: con pocos días se confía casi todo en el historial).
+// 3) Como referencia se muestran los meses anteriores y lo que se había vendido en el mismo tramo del mes pasado.
+const proyectarMes = (ventasLista, hoyStr) => {
+  const pad = (n) => String(n).padStart(2, "0");
+  const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const porFecha = {};
+  ventasLista.forEach((v) => { porFecha[v.fecha] = (porFecha[v.fecha] || 0) + (Number(v.total) || 0); });
+  const [yy, mm, dd] = hoyStr.split("-").map(Number);
+  const mesStr = hoyStr.slice(0, 7);
+  const diasMes = new Date(yy, mm, 0).getDate();
+  const diaStr = (n) => `${mesStr}-${pad(n)}`;
+  const fechasConVenta = Object.keys(porFecha).filter((f) => porFecha[f] > 0).sort();
+  const primera = fechasConVenta.length ? new Date(fechasConVenta[0] + "T00:00:00") : null;
+  const vendidoMes = Object.entries(porFecha).filter(([f]) => f.startsWith(mesStr) && f <= hoyStr).reduce((a, [, t]) => a + t, 0);
+  const hoyVendido = porFecha[hoyStr] || 0;
+
+  // Historial: hasta 3 meses anteriores, desde la primera venta registrada (para no contar como "días sin venta" lo anterior al inicio)
+  const inicioHist = new Date(yy, mm - 1 - 3, 1);
+  const desde = primera && primera > inicioHist ? primera : inicioHist;
+  const hasta = new Date(yy, mm - 1, 0); // último día del mes anterior
+  const sumaDow = [0, 0, 0, 0, 0, 0, 0]; const cuentaDow = [0, 0, 0, 0, 0, 0, 0];
+  if (desde <= hasta) for (let d = new Date(desde); d <= hasta; d.setDate(d.getDate() + 1)) { const w = d.getDay(); sumaDow[w] += porFecha[ymd(d)] || 0; cuentaDow[w] += 1; }
+  const hayHistorial = desde <= hasta && sumaDow.some((x) => x > 0);
+  const esperado = (f) => { const w = new Date(f + "T00:00:00").getDay(); return hayHistorial && cuentaDow[w] > 0 ? sumaDow[w] / cuentaDow[w] : 0; };
+
+  // Ritmo de este mes frente a lo habitual, solo con los días ya cerrados (hoy aún no termina)
+  let realCerrado = 0, espCerrado = 0;
+  for (let n = 1; n < dd; n++) { realCerrado += porFecha[diaStr(n)] || 0; espCerrado += esperado(diaStr(n)); }
+  const factorBruto = hayHistorial && dd > 1 && espCerrado > 0 ? realCerrado / espCerrado : 1;
+  const peso = Math.min(1, (dd - 1) / 14);
+  const factor = 1 + (Math.min(1.8, Math.max(0.5, factorBruto)) - 1) * peso;
+  let espResto = 0;
+  for (let n = dd + 1; n <= diasMes; n++) espResto += esperado(diaStr(n));
+  const espHoy = esperado(hoyStr);
+  const central = hayHistorial
+    ? Math.round(vendidoMes + Math.max(0, espHoy * factor - hoyVendido) + espResto * factor)
+    : Math.round(dd > 0 ? (vendidoMes / dd) * diasMes : vendidoMes); // sin historial: ritmo simple
+
+  // Meses anteriores: total, lo vendido en el mismo tramo (días 1..dd) y lo que daría este mes siguiendo ese patrón
+  const meses = [];
+  for (let k = 3; k >= 1; k--) {
+    const dm = new Date(yy, mm - 1 - k, 1);
+    const clave = `${dm.getFullYear()}-${pad(dm.getMonth() + 1)}`;
+    const dias = Object.keys(porFecha).filter((f) => f.startsWith(clave));
+    const total = dias.reduce((a, f) => a + porFecha[f], 0);
+    if (total <= 0) continue;
+    const mismoTramo = dias.filter((f) => Number(f.slice(8, 10)) <= dd).reduce((a, f) => a + porFecha[f], 0);
+    const inicioParcial = primera && clave === ymd(primera).slice(0, 7) && primera.getDate() > 7; // el negocio empezó a mitad de ese mes
+    meses.push({ clave, total, mismoTramo, parcial: inicioParcial });
+  }
+  return { vendidoMes, dd, diasMes, central, promedioDia: dd > 0 ? Math.round(vendidoMes / dd) : 0, hayHistorial, factorBruto, factor, meses, hoyVendido };
+};
 // Cruza los cobros aprobados de Mercado Pago de un día con las ventas con tarjeta registradas.
 // Una venta puede tener varias filas (una por producto): se agrupan por el momento en que se guardaron.
 const conciliarCobros = (pagos, ventasDia) => {
@@ -3189,6 +3244,42 @@ Cortesías: ${resumen.cortesiasTurno.length}`;
               const descuentosPeriodo = ventasPeriodo.filter((v) => { try { return JSON.parse(v.nota || "{}").tipo === "personal"; } catch { return false; } });
               return (
                 <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  {(() => {
+                    const pr = proyectarMes(ventas.filter((v) => !esComponente(v)), ahora);
+                    if (pr.vendidoMes <= 0) return null;
+                    const mesNom = nombreMes(ahora.slice(0, 7));
+                    const avance = Math.round((pr.dd / pr.diasMes) * 100);
+                    const ref = [...pr.meses].reverse(); // del más reciente al más antiguo
+                    const ult = ref[0];
+                    const dif = ult && ult.mismoTramo > 0 ? Math.round(((pr.vendidoMes - ult.mismoTramo) / ult.mismoTramo) * 100) : null;
+                    const maxBarra = Math.max(pr.central, ...pr.meses.map((m) => m.total), 1);
+                    const ritmo = pr.hayHistorial && pr.dd > 1 ? Math.round((pr.factorBruto - 1) * 100) : null;
+                    return (
+                      <div style={{ ...S.card, borderLeft: `4px solid ${C.blue}` }}>
+                        <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 2 }}>🔮 Proyección de cierre · {mesNom}</div>
+                        <div style={{ color: C.muted, fontSize: 11, marginBottom: 8 }}>Llevas <span style={{ color: C.green, fontWeight: 700 }}>{fmt(pr.vendidoMes)}</span> en {pr.dd} de {pr.diasMes} días ({avance}% del mes) · promedio {fmt(pr.promedioDia)} por día</div>
+                        <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+                          <span style={{ color: C.muted, fontSize: 12 }}>Si el mes cierra normal</span>
+                          <span style={{ fontWeight: 800, fontSize: 24, color: C.blue }}>{fmt(pr.central)}</span>
+                        </div>
+                        {ritmo !== null && <div style={{ color: C.muted, fontSize: 11, marginTop: 4 }}>Este mes vas <span style={{ fontWeight: 700, color: ritmo >= 0 ? C.green : C.orange }}>{ritmo >= 0 ? "+" : ""}{ritmo}%</span> frente a lo que se vende normalmente en esos mismos días de la semana.</div>}
+                        <div style={{ marginTop: 10 }}>
+                          {pr.meses.map((m) => (
+                            <div key={m.clave} style={{ marginBottom: 6 }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 2 }}><span style={{ textTransform: "capitalize" }}>{nombreMes(m.clave)}{m.parcial ? " (parcial)" : ""}</span><span style={{ fontWeight: 700 }}>{fmt(m.total)}</span></div>
+                              <Bar value={m.total} max={maxBarra} color={C.border} />
+                            </div>
+                          ))}
+                          <div style={{ marginBottom: 2 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 2 }}><span style={{ textTransform: "capitalize", color: C.blue, fontWeight: 700 }}>{mesNom} (proyección)</span><span style={{ fontWeight: 800, color: C.blue }}>{fmt(pr.central)}</span></div>
+                            <Bar value={pr.central} max={maxBarra} color={C.blue} />
+                          </div>
+                        </div>
+                        {ult && dif !== null && <div style={{ color: C.muted, fontSize: 11, marginTop: 8 }}>En el mismo tramo (días 1 al {pr.dd}) de {nombreMes(ult.clave)} se había vendido {fmt(ult.mismoTramo)}: hoy vas <span style={{ fontWeight: 700, color: dif >= 0 ? C.green : C.orange }}>{dif >= 0 ? "+" : ""}{dif}%</span>.</div>}
+                        <div style={{ color: C.muted, fontSize: 10, marginTop: 8 }}>{pr.hayHistorial ? "Se calcula con lo que se vende cada día de la semana en los últimos meses y el ritmo de este mes. Con pocos días del mes es más una guía que una cifra firme." : "Todavía no hay meses anteriores completos: se proyecta con el promedio diario de este mes."}</div>
+                      </div>
+                    );
+                  })()}
                   <div style={{ display: "flex", gap: 6 }}>
                     {[{ id: "hoy", label: "Hoy" }, { id: "7dias", label: "7 días" }, { id: "mes", label: "Mes" }, { id: "rango", label: "Rango" }].map((p) => (
                       <button key={p.id} onClick={() => { setDashPeriodo(p.id); setPuntoSeleccionado(null); }} style={{ flex: 1, background: dashPeriodo === p.id ? C.green : C.tag, color: dashPeriodo === p.id ? "#fff" : C.muted, border: "none", borderRadius: 8, padding: "8px 0", cursor: "pointer", fontWeight: dashPeriodo === p.id ? 700 : 400, fontSize: 13 }}>{p.label}</button>
